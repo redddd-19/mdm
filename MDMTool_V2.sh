@@ -5,15 +5,14 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 echo ""
-echo -e "Auto Tools for macOS"
+echo -e "Auto Tools for macOS (Recovery only)"
 echo ""
 
 PS3='Please enter your choice: '
 options=(
     "Bypass on Recovery"
-    "Disable Notification (SIP)"
     "Disable Notification (Recovery)"
-    "Check MDM Enrollment"
+    "Check Target Volume Status"
     "Quit"
 )
 
@@ -30,35 +29,88 @@ DOMAINS=(
 )
 
 # ---------------------------------------------------------------
+# Detect the mounted target volumes (works with both naming styles)
+# ---------------------------------------------------------------
+DATA_VOL=""
+SYS_VOL=""
+detect_volumes() {
+    if [ -d "/Volumes/Macintosh HD - Data" ]; then
+        DATA_VOL="/Volumes/Macintosh HD - Data"
+        SYS_VOL="/Volumes/Macintosh HD"
+    elif [ -d "/Volumes/Data" ]; then
+        DATA_VOL="/Volumes/Data"
+        SYS_VOL="/Volumes/Macintosh HD"
+    else
+        DATA_VOL=""
+        SYS_VOL=""
+    fi
+}
+detect_volumes
+
+# ---------------------------------------------------------------
+# Locate the writable hosts file on the mounted target.
+# /etc is a firmlink to /private/etc on modern macOS; depending on
+# the model/OS version the real file lands on Data or System, so try
+# every plausible path before giving up.
+# ---------------------------------------------------------------
+find_hosts_target() {
+    local candidates=(
+        "$SYS_VOL/etc/hosts"
+        "$DATA_VOL/private/etc/hosts"
+        "$SYS_VOL/private/etc/hosts"
+    )
+    local c
+    for c in "${candidates[@]}"; do
+        if [ -n "$c" ] && [ -f "$c" ]; then
+            echo "$c"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# ---------------------------------------------------------------
 # Clear activation records on a mounted (Recovery) volume
 # ---------------------------------------------------------------
 clear_recovery_flags() {
     local settings_dir="$1"
-    if [ -d "$settings_dir" ]; then
-        rm -f "$settings_dir/.cloudConfigHasActivationRecord" \
-              "$settings_dir/.cloudConfigRecordFound" \
-              "$settings_dir/.cloudConfigTimerCheck" \
-              "$settings_dir/com.apple.mdm.depnag.plist" \
-              "$settings_dir/com.apple.mdm.prelogin.plist"
-        touch "$settings_dir/.cloudConfigProfileInstalled" \
-              "$settings_dir/.cloudConfigRecordNotFound"
-        echo -e "${GREEN}Cleared activation records in $settings_dir${NC}"
+    if [ ! -d "$settings_dir" ]; then
+        echo -e "${RED}Settings directory not found: $settings_dir${NC}"
+        return 1
     fi
+    rm -f "$settings_dir/.cloudConfigHasActivationRecord" \
+          "$settings_dir/.cloudConfigRecordFound" \
+          "$settings_dir/.cloudConfigTimerCheck" \
+          "$settings_dir/com.apple.mdm.depnag.plist" \
+          "$settings_dir/com.apple.mdm.prelogin.plist" \
+          "$settings_dir/com.apple.mdm.plist"
+    touch "$settings_dir/.cloudConfigProfileInstalled" \
+          "$settings_dir/.cloudConfigRecordNotFound"
+    echo -e "${GREEN}Cleared activation records in $settings_dir${NC}"
 }
 
 # ---------------------------------------------------------------
-# Clear activation records on the live system (requires sudo)
+# Deeper MDM state cleanup: DEP record, ManagedClient state,
+# system-wide managed preferences. Safe to run more than once.
 # ---------------------------------------------------------------
-clear_live_flags() {
-    local settings_dir="/var/db/ConfigurationProfiles/Settings"
-    sudo rm -f "$settings_dir/.cloudConfigHasActivationRecord" \
-               "$settings_dir/.cloudConfigRecordFound" \
-               "$settings_dir/.cloudConfigTimerCheck" \
-               "$settings_dir/com.apple.mdm.depnag.plist" \
-               "$settings_dir/com.apple.mdm.prelogin.plist"
-    sudo touch "$settings_dir/.cloudConfigProfileInstalled" \
-               "$settings_dir/.cloudConfigRecordNotFound"
-    echo -e "${GREEN}Cleared live activation records in $settings_dir${NC}"
+clear_mdm_state() {
+    local data_root="$1"
+    [ -z "$data_root" ] && return 0
+
+    local paths=(
+        "$data_root/private/var/db/ConfigurationProfiles/Store"
+        "$data_root/private/var/db/ManagedClient"
+        "$data_root/Library/Managed Preferences"
+        "$data_root/var/root/Library/Preferences/com.apple.mdmclient.plist"
+        "$data_root/Library/Preferences/com.apple.ManagedClient.plist"
+    )
+    local p
+    for p in "${paths[@]}"; do
+        if [ -e "$p" ]; then
+            echo -e "${BLUE}Removing: $p${NC}"
+            rm -rf "$p"
+        fi
+    done
 }
 
 select opt in "${options[@]}"; do
@@ -66,9 +118,19 @@ select opt in "${options[@]}"; do
     "Bypass on Recovery")
         echo -e "${GREEN}Bypass on Recovery${NC}"
 
-        # Rename Data volume to avoid whitespace issues
-        if [ -d "/Volumes/Macintosh HD - Data" ]; then
-            diskutil rename "Macintosh HD - Data" "Data"
+        detect_volumes
+        if [ -z "$DATA_VOL" ]; then
+            echo -e "${RED}Data volume not found under /Volumes.${NC}"
+            break
+        fi
+
+        # Normalise the Data volume name so downstream paths are stable
+        if [ "$DATA_VOL" = "/Volumes/Macintosh HD - Data" ]; then
+            diskutil rename "Macintosh HD - Data" "Data" || {
+                echo -e "${RED}Could not rename Data volume; aborting.${NC}"
+                break
+            }
+            DATA_VOL="/Volumes/Data"
         fi
 
         echo -e "${GREEN}Create New User Account${NC}"
@@ -86,58 +148,60 @@ select opt in "${options[@]}"; do
         read passw
         passw="${passw:=1234}"
 
-        dscl_path='/Volumes/Data/private/var/db/dslocal/nodes/Default'
+        dscl_path="$DATA_VOL/private/var/db/dslocal/nodes/Default"
         echo -e "${GREEN}Creating user account...${NC}"
 
-        # Create user via OpenDirectory
         dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username"
         dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" UserShell "/bin/zsh"
         dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" RealName "$realName"
         dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" UniqueID "501"
         dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" PrimaryGroupID "20"
 
-        # Create Home Directory
-        mkdir -p "/Volumes/Data/Users/$username"
+        mkdir -p "$DATA_VOL/Users/$username"
         dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" NFSHomeDirectory "/Users/$username"
-
-        # Set Password and assign Admin rights
         dscl -f "$dscl_path" localhost -passwd "/Local/Default/Users/$username" "$passw"
         dscl -f "$dscl_path" localhost -append "/Local/Default/Groups/admin" GroupMembership "$username"
 
-        # Block Apple Device Enrollment & Activation endpoints (IPv4 & IPv6)
-        HOSTS_TARGET="/Volumes/Macintosh HD/etc/hosts"
-        {
-            echo ""
-            echo "# >>> MDM & ACTIVATION BLOCKS >>>"
-            for domain in "${DOMAINS[@]}"; do
-                echo "0.0.0.0 $domain"
-            done
-            for domain in "${DOMAINS[@]}"; do
-                echo ":: $domain"
-            done
-            echo "# <<< MDM & ACTIVATION BLOCKS <<<"
-        } >> "$HOSTS_TARGET"
-        echo -e "${GREEN}Successfully blocked IPv4 and IPv6 MDM host domains.${NC}"
+        # ---- Hosts block (idempotent) ----
+        HOSTS_TARGET=$(find_hosts_target)
+        if [ -z "$HOSTS_TARGET" ]; then
+            echo -e "${RED}WARNING: Could not locate a writable hosts file.${NC}"
+            echo -e "${RED}Run mdm_shield.sh after boot to apply the block.${NC}"
+        else
+            TMP=$(mktemp)
+            awk '/# >>> MDM & ACTIVATION BLOCKS >>>/{skip=1;next}
+                 /# <<< MDM & ACTIVATION BLOCKS <<</{skip=0;next}
+                 !skip' "$HOSTS_TARGET" > "$TMP"
+            {
+                echo ""
+                echo "# >>> MDM & ACTIVATION BLOCKS >>>"
+                for d in "${DOMAINS[@]}"; do echo "0.0.0.0 $d"; done
+                for d in "${DOMAINS[@]}"; do echo ":: $d"; done
+                echo "# <<< MDM & ACTIVATION BLOCKS <<<"
+            } >> "$TMP"
+            cat "$TMP" > "$HOSTS_TARGET"
+            chmod 644 "$HOSTS_TARGET"
+            chown root:wheel "$HOSTS_TARGET"
+            rm -f "$TMP"
+            echo -e "${GREEN}Blocked MDM hostnames in $HOSTS_TARGET${NC}"
+        fi
 
-        # Mark Setup Assistant as complete
-        touch /Volumes/Data/private/var/db/.AppleSetupDone
+        # ---- Setup Assistant marker + flag cleanup ----
+        touch "$DATA_VOL/private/var/db/.AppleSetupDone"
+        clear_recovery_flags "$DATA_VOL/private/var/db/ConfigurationProfiles/Settings"
+        clear_mdm_state "$DATA_VOL"
 
-        # Clear activation records on the writable Data volume
-        clear_recovery_flags "/Volumes/Data/private/var/db/ConfigurationProfiles/Settings"
-
-        # Write executable mdm_shield.sh into /Users/Shared so it survives temporary user deletion
-        mkdir -p "/Volumes/Data/Users/Shared"
-        cat << 'SHIELD_EOF' > "/Volumes/Data/Users/Shared/mdm_shield.sh"
+        # ---- Drop mdm_shield.sh for the post-boot pass ----
+        mkdir -p "$DATA_VOL/Users/Shared"
+        cat << 'SHIELD_EOF' > "$DATA_VOL/Users/Shared/mdm_shield.sh"
 #!/bin/bash
 set -euo pipefail
 
-# Ensure root privileges
 if [[ $EUID -ne 0 ]]; then
     echo "Elevating to root..."
     exec sudo "$0" "$@"
 fi
 
-# Resolve target console user UID (falls back to 502 if run over SSH/non-GUI)
 CONSOLE_USER=$(stat -f "%Su" /dev/console)
 TARGET_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || echo "${SUDO_UID:-502}")
 
@@ -181,14 +245,10 @@ sed -i '' -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$TMP_HOSTS" 2>/dev/null || true
     echo ""
     echo "$MARKER_BEGIN"
     echo "# IPv4 Loopback Blocks"
-    for domain in "${DOMAINS[@]}"; do
-        echo "0.0.0.0 $domain"
-    done
+    for domain in "${DOMAINS[@]}"; do echo "0.0.0.0 $domain"; done
     echo ""
     echo "# IPv6 Loopback Blocks"
-    for domain in "${DOMAINS[@]}"; do
-        echo ":: $domain"
-    done
+    for domain in "${DOMAINS[@]}"; do echo ":: $domain"; done
     echo "$MARKER_END"
 } >> "$TMP_HOSTS"
 
@@ -240,9 +300,9 @@ profiles status -type enrollment 2>/dev/null || true
 echo "Done."
 SHIELD_EOF
 
-        chmod 755 "/Volumes/Data/Users/Shared/mdm_shield.sh"
-        chown root:wheel "/Volumes/Data/Users/Shared/mdm_shield.sh"
-        echo -e "${GREEN}Created executable /Users/Shared/mdm_shield.sh on the Data volume.${NC}"
+        chmod 755 "$DATA_VOL/Users/Shared/mdm_shield.sh"
+        chown root:wheel "$DATA_VOL/Users/Shared/mdm_shield.sh"
+        echo -e "${GREEN}Created executable $DATA_VOL/Users/Shared/mdm_shield.sh${NC}"
 
         echo "----------------------"
         echo -e "${BLUE}Next steps after reboot:${NC}"
@@ -251,29 +311,52 @@ SHIELD_EOF
         break
         ;;
 
-    "Disable Notification (SIP)")
-        echo -e "${RED}Please Insert Your Password To Proceed${NC}"
-        clear_live_flags
-        echo -e "${GREEN}Notifications disabled (SIP path).${NC}"
-        break
-        ;;
-
     "Disable Notification (Recovery)")
-        if [ -d "/Volumes/Macintosh HD - Data" ]; then
-            clear_recovery_flags "/Volumes/Macintosh HD - Data/private/var/db/ConfigurationProfiles/Settings"
-        elif [ -d "/Volumes/Data" ]; then
-            clear_recovery_flags "/Volumes/Data/private/var/db/ConfigurationProfiles/Settings"
-        else
+        detect_volumes
+        if [ -z "$DATA_VOL" ]; then
             echo -e "${RED}Data volume not found under /Volumes.${NC}"
+        else
+            clear_recovery_flags "$DATA_VOL/private/var/db/ConfigurationProfiles/Settings"
         fi
         break
         ;;
 
-    "Check MDM Enrollment")
+    "Check Target Volume Status")
+        detect_volumes
+        if [ -z "$DATA_VOL" ]; then
+            echo -e "${RED}Data volume not found under /Volumes.${NC}"
+            break
+        fi
         echo ""
-        echo -e "${GREEN}Checking MDM Enrollment (an error indicates no profile is active):${NC}"
+        echo -e "${GREEN}=== Target Volume Status ($DATA_VOL) ===${NC}"
         echo ""
-        sudo profiles show -type enrollment
+        echo "[ConfigurationProfiles/Settings]"
+        ls -la "$DATA_VOL/private/var/db/ConfigurationProfiles/Settings" 2>/dev/null || echo "  Not present"
+        echo ""
+        echo "[ConfigurationProfiles/Store (DEP record)]"
+        ls -la "$DATA_VOL/private/var/db/ConfigurationProfiles/Store" 2>/dev/null || echo "  Not present"
+        echo ""
+        echo "[ManagedClient]"
+        ls -la "$DATA_VOL/private/var/db/ManagedClient" 2>/dev/null || echo "  Not present"
+        echo ""
+        echo "[.AppleSetupDone]"
+        if [ -f "$DATA_VOL/private/var/db/.AppleSetupDone" ]; then
+            echo "  Present — Setup Assistant will be skipped"
+        else
+            echo "  Missing — Setup Assistant will run on next boot"
+        fi
+        echo ""
+        echo "[hosts MDM block]"
+        H=$(find_hosts_target)
+        if [ -n "$H" ]; then
+            grep -A25 "MDM & ACTIVATION BLOCKS" "$H" 2>/dev/null || echo "  No block found in $H"
+        else
+            echo "  hosts file not found on the mounted target"
+        fi
+        echo ""
+        echo "[MDM-related users]"
+        dscl -f "$DATA_VOL/private/var/db/dslocal/nodes/Default" localhost -list /Local/Default/Users 2>/dev/null \
+            | grep -E "^_|_mdm|_mbsetup" || echo "  None found"
         break
         ;;
 
