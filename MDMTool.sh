@@ -318,9 +318,9 @@ select opt in "${options[@]}"; do
         apply_mdm_guards
 
         echo "----------------------"
-        echo -e "${BLUE}Next steps after reboot:${NC}"
+        echo -e "${GREEN}Next steps after reboot:${NC}"
         echo -e "${BLUE}1. Create your permanent Admin account in System Settings, reboot into it, and delete the temporary account.${NC}"
-        echo -e "${BLUE}2. Run: cp /Users/Shared/mdm_shield.sh ~/mdm_shield.sh && ~/mdm_shield.sh${NC}"
+        echo -e "${YELLOW}2. Run: sudo /Users/Shared/mdm_shield.sh${NC}"
         break
         ;;
 
@@ -337,9 +337,9 @@ select opt in "${options[@]}"; do
         apply_mdm_guards
 
         echo "----------------------"
-        echo -e "${BLUE}Next steps (if not already done):${NC}"
+        echo -e "${GREEN}Next steps (if not already done):${NC}"
         echo -e "${BLUE}Reboot, log into your admin account, open terminal, run: ${NC}"
-        echo -e "${BLUE}sudo /Users/Shared/mdm_shield.sh${NC}"
+        echo -e "${YELLOW}sudo /Users/Shared/mdm_shield.sh${NC}"
         break
         ;;
 
