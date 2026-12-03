@@ -338,7 +338,8 @@ select opt in "${options[@]}"; do
 
         echo "----------------------"
         echo -e "${BLUE}Next steps (if not already done):${NC}"
-        echo -e "${BLUE}If this is a fresh bypass, reboot and run: cp /Users/Shared/mdm_shield.sh ~/mdm_shield.sh && ~/mdm_shield.sh${NC}"
+        echo -e "${BLUE}Reboot, log into your admin account, open terminal, run: ${NC}"
+        echo -e "${BLUE}sudo /Users/Shared/mdm_shield.sh${NC}"
         break
         ;;
 
