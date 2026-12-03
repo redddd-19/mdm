@@ -3,6 +3,7 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 NC='\033[0m'
+BRIGHT_YELLOW='\033[93m'
 
 echo ""
 echo -e "Auto Tools for macOS (Recovery only)"
@@ -320,7 +321,7 @@ select opt in "${options[@]}"; do
         echo "----------------------"
         echo -e "${GREEN}Next steps after reboot:${NC}"
         echo -e "${BLUE}1. Create your permanent Admin account in System Settings, reboot into it, and delete the temporary account.${NC}"
-        echo -e "${YELLOW}2. Run: sudo /Users/Shared/mdm_shield.sh${NC}"
+        echo -e "${BRIGHT_YELLOW}2. Run: sudo /Users/Shared/mdm_shield.sh${NC}"
         break
         ;;
 
@@ -339,7 +340,7 @@ select opt in "${options[@]}"; do
         echo "----------------------"
         echo -e "${GREEN}Next steps (if not already done):${NC}"
         echo -e "${BLUE}Reboot, log into your admin account, open terminal, run: ${NC}"
-        echo -e "${YELLOW}sudo /Users/Shared/mdm_shield.sh${NC}"
+        echo -e "${BRIGHT_YELLOW}sudo /Users/Shared/mdm_shield.sh${NC}"
         break
         ;;
 
