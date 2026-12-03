@@ -2,8 +2,8 @@
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
-NC='\033[0m'
 BRIGHT_YELLOW='\033[93m'
+NC='\033[0m'
 
 echo ""
 echo -e "Auto Tools for macOS (Recovery only)"
@@ -30,20 +30,38 @@ DOMAINS=(
 )
 
 # ---------------------------------------------------------------
-# Detect the mounted target volumes
+# Dynamically detect the mounted target volumes
 # ---------------------------------------------------------------
 DATA_VOL=""
 SYS_VOL=""
 detect_volumes() {
-    if [ -d "/Volumes/Macintosh HD - Data" ]; then
-        DATA_VOL="/Volumes/Macintosh HD - Data"
-        SYS_VOL="/Volumes/Macintosh HD"
-    elif [ -d "/Volumes/Data" ]; then
-        DATA_VOL="/Volumes/Data"
-        SYS_VOL="/Volumes/Macintosh HD"
-    else
-        DATA_VOL=""
-        SYS_VOL=""
+    DATA_VOL=""
+    SYS_VOL=""
+
+    # 1. Find the Data volume (must contain local directory services)
+    for vol in /Volumes/*; do
+        if [ -d "$vol/private/var/db/dslocal" ]; then
+            DATA_VOL="$vol"
+            break
+        fi
+    done
+
+    # 2. Find the System volume (must contain CoreServices)
+    for vol in /Volumes/*; do
+        if [ -d "$vol/System/Library/CoreServices" ]; then
+            SYS_VOL="$vol"
+            break
+        fi
+    done
+
+    # 3. Fallback for System volume
+    if [ -n "$DATA_VOL" ] && [ -z "$SYS_VOL" ]; then
+        if [[ "$DATA_VOL" == *" - Data" ]]; then
+            local potential_sys="${DATA_VOL% - Data}"
+            if [ -d "$potential_sys" ]; then
+                SYS_VOL="$potential_sys"
+            fi
+        fi
     fi
 }
 detect_volumes
@@ -52,14 +70,14 @@ detect_volumes
 # Locate the writable hosts file on the mounted target.
 # ---------------------------------------------------------------
 find_hosts_target() {
-    local candidates=(
-        "$SYS_VOL/etc/hosts"
-        "$DATA_VOL/private/etc/hosts"
-        "$SYS_VOL/private/etc/hosts"
-    )
+    local candidates=()
+    [ -n "$SYS_VOL" ] && candidates+=("$SYS_VOL/etc/hosts")
+    [ -n "$DATA_VOL" ] && candidates+=("$DATA_VOL/private/etc/hosts")
+    [ -n "$SYS_VOL" ] && candidates+=("$SYS_VOL/private/etc/hosts")
+    
     local c
     for c in "${candidates[@]}"; do
-        if [ -n "$c" ] && [ -f "$c" ]; then
+        if [ -f "$c" ]; then
             echo "$c"
             return 0
         fi
@@ -86,8 +104,7 @@ clear_recovery_flags() {
 }
 
 # ---------------------------------------------------------------
-# Deeper MDM state cleanup: DEP record, ManagedClient state,
-# system-wide managed preferences. Safe to run more than once.
+# Deeper MDM state cleanup
 # ---------------------------------------------------------------
 clear_mdm_state() {
     local data_root="$1"
@@ -110,8 +127,7 @@ clear_mdm_state() {
 }
 
 # ---------------------------------------------------------------
-# The shared "Safety Guards" (Hosts block, flag clearing,
-# deep cleanup, and dropping the post-boot shield script).
+# The shared "Safety Guards"
 # ---------------------------------------------------------------
 apply_mdm_guards() {
     if [ -z "$DATA_VOL" ]; then
@@ -271,16 +287,8 @@ select opt in "${options[@]}"; do
         detect_volumes
         if [ -z "$DATA_VOL" ]; then
             echo -e "${RED}Data volume not found under /Volumes.${NC}"
+            echo -e "${RED}If your Mac uses FileVault, please open Disk Utility, unlock the Macintosh HD - Data volume, and try again.${NC}"
             break
-        fi
-
-        # Normalise the Data volume name so downstream paths are stable
-        if [ "$DATA_VOL" = "/Volumes/Macintosh HD - Data" ]; then
-            diskutil rename "Macintosh HD - Data" "Data" || {
-                echo -e "${RED}Could not rename Data volume; aborting.${NC}"
-                break
-            }
-            DATA_VOL="/Volumes/Data"
         fi
 
         echo -e "${GREEN}Create New User Account${NC}"
@@ -315,7 +323,7 @@ select opt in "${options[@]}"; do
         # Mark Setup Assistant as complete
         touch "$DATA_VOL/private/var/db/.AppleSetupDone"
 
-        # Apply all the safety guards (Hosts, Flags, State, Shield Script)
+        # Apply all the safety guards
         apply_mdm_guards
 
         echo "----------------------"
@@ -331,10 +339,11 @@ select opt in "${options[@]}"; do
         detect_volumes
         if [ -z "$DATA_VOL" ]; then
             echo -e "${RED}Data volume not found under /Volumes.${NC}"
+            echo -e "${RED}If your Mac uses FileVault, please open Disk Utility, unlock the Macintosh HD - Data volume, and try again.${NC}"
             break
         fi
 
-        # Apply all the safety guards WITHOUT creating a user or renaming the drive
+        # Apply all the safety guards WITHOUT creating a user
         apply_mdm_guards
 
         echo "----------------------"
