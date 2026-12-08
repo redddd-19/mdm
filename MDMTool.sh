@@ -30,7 +30,7 @@ DOMAINS=(
 )
 
 # ---------------------------------------------------------------
-# Dynamically detect the mounted target volumes
+# Dynamically detect the mounted target volumes (Smarter detection)
 # ---------------------------------------------------------------
 DATA_VOL=""
 SYS_VOL=""
@@ -38,7 +38,22 @@ detect_volumes() {
     DATA_VOL=""
     SYS_VOL=""
 
-    # 1. Find the Data volume (must contain local directory services)
+    # Priority 1: Look for standard macOS naming (" - Data")
+    for vol in /Volumes/*; do
+        if [[ "$vol" == *" - Data" ]] && [ -d "$vol/private/var/db/dslocal" ]; then
+            DATA_VOL="$vol"
+            SYS_VOL="${vol% - Data}"
+            return
+        fi
+    done
+
+    # Priority 2: Look for a volume named exactly "Data"
+    if [ -d "/Volumes/Data/private/var/db/dslocal" ]; then
+        DATA_VOL="/Volumes/Data"
+        return
+    fi
+
+    # Priority 3: Fallback (Any volume containing the system files)
     for vol in /Volumes/*; do
         if [ -d "$vol/private/var/db/dslocal" ]; then
             DATA_VOL="$vol"
@@ -46,23 +61,12 @@ detect_volumes() {
         fi
     done
 
-    # 2. Find the System volume (must contain CoreServices)
     for vol in /Volumes/*; do
         if [ -d "$vol/System/Library/CoreServices" ]; then
             SYS_VOL="$vol"
             break
         fi
     done
-
-    # 3. Fallback for System volume
-    if [ -n "$DATA_VOL" ] && [ -z "$SYS_VOL" ]; then
-        if [[ "$DATA_VOL" == *" - Data" ]]; then
-            local potential_sys="${DATA_VOL% - Data}"
-            if [ -d "$potential_sys" ]; then
-                SYS_VOL="$potential_sys"
-            fi
-        fi
-    fi
 }
 detect_volumes
 
@@ -135,6 +139,8 @@ apply_mdm_guards() {
         return 1
     fi
 
+    echo -e "${BLUE}Targeting Data Volume: $DATA_VOL${NC}"
+
     # 1. Hosts block (idempotent)
     HOSTS_TARGET=$(find_hosts_target)
     if [ -z "$HOSTS_TARGET" ]; then
@@ -163,8 +169,10 @@ apply_mdm_guards() {
     clear_mdm_state "$DATA_VOL"
 
     # 3. Drop mdm_shield.sh for the post-boot pass
-    mkdir -p "$DATA_VOL/Users/Shared"
-    cat << 'SHIELD_EOF' > "$DATA_VOL/Users/Shared/mdm_shield.sh"
+    local SHARED_DIR="$DATA_VOL/Users/Shared"
+    mkdir -p "$SHARED_DIR"
+    
+    cat << 'SHIELD_EOF' > "$SHARED_DIR/mdm_shield.sh"
 #!/bin/bash
 set -euo pipefail
 
@@ -271,9 +279,14 @@ profiles status -type enrollment 2>/dev/null || true
 echo "Done."
 SHIELD_EOF
 
-    chmod 755 "$DATA_VOL/Users/Shared/mdm_shield.sh"
-    chown root:wheel "$DATA_VOL/Users/Shared/mdm_shield.sh"
-    echo -e "${GREEN}Created executable $DATA_VOL/Users/Shared/mdm_shield.sh${NC}"
+    chmod 755 "$SHARED_DIR/mdm_shield.sh"
+    chown root:wheel "$SHARED_DIR/mdm_shield.sh"
+    
+    if [ -f "$SHARED_DIR/mdm_shield.sh" ]; then
+        echo -e "${GREEN}Verified: Created executable at $SHARED_DIR/mdm_shield.sh${NC}"
+    else
+        echo -e "${RED}ERROR: Failed to create mdm_shield.sh at $SHARED_DIR!${NC}"
+    fi
 }
 
 # ---------------------------------------------------------------
